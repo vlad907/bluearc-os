@@ -78,6 +78,36 @@ async function postJson(path: string, organizationId: string, body: Record<strin
   return payload;
 }
 
+type WebStatus = "none" | "social_only" | "unreachable" | "weak" | "good";
+
+type PlaceResult = {
+  id: string;
+  company: string;
+  website: string | null;
+  businessType: string;
+  location: string | null;
+  phone: string | null;
+  reviewCount: number | null;
+  webStatus: WebStatus;
+  webReasons: string[];
+};
+
+const WEB_STATUS_LABEL: Record<WebStatus, string> = {
+  none: "No website",
+  social_only: "Social only",
+  unreachable: "Broken / down",
+  weak: "Weak website",
+  good: "Good website",
+};
+
+const WEB_STATUS_STYLE: Record<WebStatus, string> = {
+  none: "bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400",
+  social_only: "bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400",
+  unreachable: "bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400",
+  weak: "bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400",
+  good: "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400",
+};
+
 export default function DiscoveryPage() {
   const { organizationId } = useOrganization();
   const [rawInput, setRawInput] = useState(sampleInput);
@@ -90,8 +120,11 @@ export default function DiscoveryPage() {
   const [placesLocation, setPlacesLocation] = useState("");
   const [placesRadiusMiles, setPlacesRadiusMiles] = useState(10);
   const [placesCategory, setPlacesCategory] = useState("");
-  const [placesMissingWebsiteOnly, setPlacesMissingWebsiteOnly] = useState(false);
+  const [placesWebPresence, setPlacesWebPresence] = useState<"any" | "none_only" | "none_or_weak">("none_or_weak");
+  const [placesMinReviews, setPlacesMinReviews] = useState(0);
   const [placesSearching, setPlacesSearching] = useState(false);
+  const [placesResults, setPlacesResults] = useState<PlaceResult[]>([]);
+  const [placesSelected, setPlacesSelected] = useState<Set<string>>(new Set());
 
   const rows = useMemo(() => parseProspectRows(rawInput), [rawInput]);
   const selectedRows = useMemo(
@@ -139,11 +172,12 @@ export default function DiscoveryPage() {
           location: placesLocation.trim(),
           radius: Math.round(placesRadiusMiles * 1609),
           categories: placesCategory,
-          missingWebsiteOnly: placesMissingWebsiteOnly,
+          webPresence: placesWebPresence,
+          minReviews: placesMinReviews,
         }),
       });
       const payload = (await response.json()) as {
-        businesses?: Array<{ company: string; websiteUrl: string | null; location: string | null; phone: string | null; businessType: string; rating: number | null; reviewCount: number | null }>;
+        businesses?: Array<{ company: string; websiteUrl: string | null; location: string | null; phone: string | null; businessType: string; reviewCount: number | null; webStatus?: WebStatus; webReasons?: string[] }>;
         error?: string;
       };
 
@@ -152,23 +186,103 @@ export default function DiscoveryPage() {
       }
 
       const businesses = payload.businesses ?? [];
-      if (businesses.length === 0) {
-        setMessage("No businesses found for that location and category.");
-        return;
+      const results: PlaceResult[] = businesses.map((b, index) => ({
+        id: `${index}-${b.company}`,
+        company: b.company,
+        website: b.websiteUrl,
+        businessType: b.businessType,
+        location: b.location,
+        phone: b.phone,
+        reviewCount: b.reviewCount,
+        webStatus: b.webStatus ?? (b.websiteUrl ? "good" : "none"),
+        webReasons: b.webReasons ?? [],
+      }));
+      setPlacesResults(results);
+      setPlacesSelected(new Set(results.map((r) => r.id))); // pre-select all hits
+      if (results.length === 0) {
+        setMessage("No businesses matched those filters. Try a wider radius, a different category, or loosen the filters.");
+      } else {
+        const noSite = results.filter((r) => r.webStatus === "none").length;
+        const weak = results.filter((r) => r.webStatus !== "none" && r.webStatus !== "good").length;
+        setMessage(`Found ${results.length} match${results.length === 1 ? "" : "es"} — ${noSite} with no website, ${weak} with a weak one. Review and import below.`);
       }
-
-      // Feed results into the shared CSV textarea: company, website, industry,
-      // location, phone — so the existing preview + import pipeline handles them.
-      const lines = businesses.map((business) =>
-        [business.company, business.websiteUrl ?? "", business.businessType, business.location ?? "", business.phone ?? ""].join(", "),
-      );
-      setRawInput(lines.join("\n"));
-      setSelectedIds(new Set());
-      setMessage(`Found ${businesses.length} business${businesses.length === 1 ? "" : "es"}. Review below, then select and import.`);
     } catch (searchError) {
       setError(searchError instanceof Error ? searchError.message : "Places search failed");
     } finally {
       setPlacesSearching(false);
+    }
+  }
+
+  // Create a company + lead + research task for one discovered business.
+  async function importBusiness(biz: { company: string; website: string | null; industry: string; location: string | null; phone: string | null; source: string; reviewCount?: number | null; webStatus?: string }) {
+    const companyPayload = await postJson("/api/companies", organizationId, {
+      name: biz.company,
+      relationshipType: biz.industry.toLowerCase().includes("cabling") ? "vendor" : "customer",
+      domain: extractDomain(biz.website ?? ""),
+      industry: biz.industry || null,
+      website: biz.website || null,
+      phone: biz.phone || null,
+      status: "prospect",
+      address: biz.location ? { raw: biz.location } : null,
+      metadata: { source: biz.source, importedFrom: "discovery", webStatus: biz.webStatus ?? null, reviewCount: biz.reviewCount ?? null },
+    });
+    const companyId = companyPayload.company?.id;
+    const leadPayload = await postJson("/api/leads", organizationId, {
+      title: `${biz.company} discovery lead`,
+      companyId,
+      stage: "new",
+      source: biz.source,
+      probability: 15,
+      metadata: { source: biz.source, website: biz.website || null, industry: biz.industry || null, location: biz.location || null, webStatus: biz.webStatus ?? null, reviewCount: biz.reviewCount ?? null },
+    });
+    await postJson("/api/tasks", organizationId, {
+      title: `Research ${biz.company}`,
+      description: "Imported from Discovery. Verify website, decision maker, and outreach angle.",
+      status: "todo",
+      priority: "medium",
+      entityType: "lead",
+      entityId: leadPayload.lead?.id ?? null,
+      metadata: { source: biz.source },
+    });
+  }
+
+  function togglePlace(id: string) {
+    setPlacesSelected((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  async function importSelectedPlaces() {
+    const selected = placesResults.filter((r) => placesSelected.has(r.id));
+    if (!organizationId || selected.length === 0) return;
+    setImporting(true);
+    setError(null);
+    setMessage(null);
+    let count = 0;
+    try {
+      for (const r of selected) {
+        await importBusiness({
+          company: r.company,
+          website: r.website,
+          industry: r.businessType,
+          location: r.location,
+          phone: r.phone,
+          source: "places_discovery",
+          reviewCount: r.reviewCount,
+          webStatus: r.webStatus,
+        });
+        count += 1;
+      }
+      setPlacesResults((prev) => prev.filter((r) => !placesSelected.has(r.id)));
+      setPlacesSelected(new Set());
+      setMessage(`Imported ${count} business${count === 1 ? "" : "es"} as companies, leads, and research tasks.`);
+    } catch (importError) {
+      setError(importError instanceof Error ? importError.message : "Import failed");
+    } finally {
+      setImporting(false);
     }
   }
 
@@ -185,47 +299,14 @@ export default function DiscoveryPage() {
 
     try {
       for (const row of selectedRows) {
-        const companyPayload = await postJson("/api/companies", organizationId, {
-          name: row.company,
-          relationshipType: row.industry.toLowerCase().includes("cabling") ? "vendor" : "customer",
-          domain: extractDomain(row.website),
-          industry: row.industry || null,
-          website: row.website || null,
-          phone: row.phone || null,
-          status: "prospect",
-          address: row.location ? { raw: row.location } : null,
-          metadata: {
-            source: row.source,
-            importedFrom: "discovery",
-          },
-        });
-
-        const companyId = companyPayload.company?.id;
-
-        const leadPayload = await postJson("/api/leads", organizationId, {
-          title: `${row.company} discovery lead`,
-          companyId,
-          stage: "new",
+        await importBusiness({
+          company: row.company,
+          website: row.website,
+          industry: row.industry,
+          location: row.location,
+          phone: row.phone,
           source: row.source,
-          probability: 15,
-          metadata: {
-            source: row.source,
-            website: row.website || null,
-            industry: row.industry || null,
-            location: row.location || null,
-          },
         });
-
-        await postJson("/api/tasks", organizationId, {
-          title: `Research ${row.company}`,
-          description: "Imported from Discovery. Verify website, decision maker, and outreach angle.",
-          status: "todo",
-          priority: "medium",
-          entityType: "lead",
-          entityId: leadPayload.lead?.id ?? null,
-          metadata: { source: row.source },
-        });
-
         importedCount += 1;
       }
 
@@ -248,10 +329,10 @@ export default function DiscoveryPage() {
       <div className="space-y-6">
         <div className="rounded-xl border border-gray-200 bg-white p-6 dark:border-gray-800 dark:bg-gray-900">
           <div className="mb-4">
-            <h3 className="font-semibold text-gray-900 dark:text-white">Find Local Businesses</h3>
+            <h3 className="font-semibold text-gray-900 dark:text-white">Find Local Businesses (weak web presence)</h3>
             <p className="mt-1 text-sm text-gray-500 dark:text-gray-500">
-              Search Google Places by location, radius, and category. Results drop into the preview below to review and
-              import. Requires <code className="rounded bg-gray-100 px-1 dark:bg-gray-800">GOOGLE_PLACES_API_KEY</code> on the server.
+              Search Google Places and filter to businesses with no website or a weak one — prime leads for web/IT work.
+              Requires <code className="rounded bg-gray-100 px-1 dark:bg-gray-800">GOOGLE_PLACES_API_KEY</code> on the server.
             </p>
           </div>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -285,25 +366,112 @@ export default function DiscoveryPage() {
               />
             </div>
           </div>
-          <div className="mt-4 flex flex-wrap items-center gap-4">
+          <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-300">Web presence</label>
+              <select
+                className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 dark:border-gray-700 dark:bg-gray-800 dark:text-white"
+                value={placesWebPresence}
+                onChange={(event) => setPlacesWebPresence(event.target.value as typeof placesWebPresence)}
+              >
+                <option value="none_or_weak">No website or a weak one (recommended)</option>
+                <option value="none_only">No website at all</option>
+                <option value="any">Any — don&apos;t filter by website</option>
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-300">
+                Min Google reviews (size proxy)
+              </label>
+              <input
+                className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 dark:border-gray-700 dark:bg-gray-800 dark:text-white"
+                type="number"
+                min={0}
+                step={5}
+                value={placesMinReviews}
+                onChange={(event) => setPlacesMinReviews(Math.max(0, Number(event.target.value)))}
+                placeholder="e.g. 15 for established businesses"
+              />
+            </div>
+          </div>
+          <div className="mt-4">
             <button
               className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
               disabled={!organizationId || !placesLocation.trim() || !placesCategory.trim() || placesSearching}
               onClick={() => void searchPlaces()}
               type="button"
             >
-              {placesSearching ? "Searching…" : "Search Google Places"}
+              {placesSearching ? "Searching… (checking each website)" : "Search Google Places"}
             </button>
-            <label className="flex items-center gap-2 text-sm text-gray-600 dark:text-gray-300">
-              <input
-                type="checkbox"
-                checked={placesMissingWebsiteOnly}
-                onChange={(event) => setPlacesMissingWebsiteOnly(event.target.checked)}
-              />
-              Only businesses without a website
-            </label>
+            <p className="mt-2 text-xs text-gray-400">
+              Weak = no HTTPS, thin/parked page, social-only, broken, or not mobile-friendly. Reviews stand in for company
+              size since Google Places does not expose employee counts.
+            </p>
           </div>
         </div>
+
+        {placesResults.length > 0 && (
+          <div className="overflow-hidden rounded-xl border border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-900">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-200 px-6 py-4 dark:border-gray-800">
+              <h3 className="font-semibold text-gray-900 dark:text-white">
+                Weak-web-presence leads ({placesResults.length})
+              </h3>
+              <div className="flex items-center gap-2">
+                <button
+                  className="rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-800 dark:bg-gray-900 dark:text-gray-300 dark:hover:bg-gray-800"
+                  onClick={() => setPlacesSelected((cur) => (cur.size === placesResults.length ? new Set() : new Set(placesResults.map((r) => r.id))))}
+                  type="button"
+                >
+                  {placesSelected.size === placesResults.length ? "Clear" : "Select all"}
+                </button>
+                <button
+                  className="rounded-lg bg-indigo-600 px-4 py-1.5 text-sm font-medium text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+                  disabled={placesSelected.size === 0 || importing}
+                  onClick={() => void importSelectedPlaces()}
+                  type="button"
+                >
+                  {importing ? "Importing…" : `Import ${placesSelected.size || ""} selected`}
+                </button>
+              </div>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="bg-gray-50 text-xs uppercase tracking-wide text-gray-500 dark:bg-gray-950 dark:text-gray-500">
+                  <tr>
+                    <th className="w-10 px-4 py-3" />
+                    <th className="px-4 py-3">Business</th>
+                    <th className="px-4 py-3">Web presence</th>
+                    <th className="px-4 py-3 text-right">Reviews</th>
+                    <th className="px-4 py-3">Phone</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-200 dark:divide-gray-800">
+                  {placesResults.map((r) => (
+                    <tr key={r.id} className="hover:bg-gray-50 dark:hover:bg-gray-800/50">
+                      <td className="px-4 py-3">
+                        <input type="checkbox" checked={placesSelected.has(r.id)} onChange={() => togglePlace(r.id)} aria-label={`Select ${r.company}`} />
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="font-medium text-gray-900 dark:text-white">{r.company}</div>
+                        <div className="text-xs text-gray-500">{[r.businessType, r.location].filter(Boolean).join(" · ") || "—"}</div>
+                      </td>
+                      <td className="px-4 py-3">
+                        <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${WEB_STATUS_STYLE[r.webStatus]}`}>
+                          {WEB_STATUS_LABEL[r.webStatus]}
+                        </span>
+                        {r.webReasons.length > 0 && (
+                          <div className="mt-1 max-w-xs text-xs text-gray-400">{r.webReasons.join("; ")}</div>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-right text-gray-600 dark:text-gray-400">{r.reviewCount ?? "—"}</td>
+                      <td className="px-4 py-3 text-gray-600 dark:text-gray-400">{r.phone ?? "—"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
 
         <div className="rounded-xl border border-gray-200 bg-white p-6 dark:border-gray-800 dark:bg-gray-900">
           <div className="mb-4 flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">

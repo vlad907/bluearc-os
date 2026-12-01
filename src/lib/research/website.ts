@@ -45,7 +45,7 @@ export function inferPageType(url: string) {
   return "home";
 }
 
-async function fetchWebsiteRaw(url: string) {
+export async function fetchWebsiteRaw(url: string) {
   let host = url;
   try {
     host = new URL(url).hostname;
