@@ -7,10 +7,24 @@ import WorkspaceSelector from "@/components/workspace/WorkspaceSelector";
 import { useOrganization } from "@/context/OrganizationContext";
 import { classNames, formatCurrency } from "@/lib/utils";
 import { highlightedRecordClass, useHighlightedRecordId } from "@/lib/navigation/highlight";
+import LeadBoard, {
+  LeadPatch,
+  formatNextStepDate,
+  fromDateInputValue,
+  getNextStepStatus,
+} from "@/components/leads/LeadBoard";
+import {
+  LEAD_SOURCE_SUGGESTIONS,
+  LEAD_STAGES,
+  LEAD_STAGE_BADGES,
+  LEAD_STAGE_LABELS,
+  LeadStage,
+} from "@/lib/leads/stages";
 
-const leadStages = ["new", "evaluating", "bidding", "submitted", "won", "lost"] as const;
+const leadStages = LEAD_STAGES;
+const LEADS_VIEW_STORAGE_KEY = "bluearc-leads-view";
 
-type LeadStage = (typeof leadStages)[number];
+type LeadsView = "board" | "table";
 
 type Lead = {
   id: string;
@@ -24,6 +38,8 @@ type Lead = {
   probability: number | null;
   source: string | null;
   expectedClose: string | null;
+  nextStep: string | null;
+  nextStepDate: string | null;
   metadata: Record<string, unknown> | null;
 };
 
@@ -78,14 +94,7 @@ type DraftResponse = LeadsResponse & {
   };
 };
 
-const stageColors: Record<LeadStage, string> = {
-  new: "bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400",
-  evaluating: "bg-indigo-100 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-400",
-  bidding: "bg-violet-100 text-violet-700 dark:bg-violet-900/30 dark:text-violet-400",
-  submitted: "bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400",
-  won: "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400",
-  lost: "bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300",
-};
+const stageColors: Record<LeadStage, string> = LEAD_STAGE_BADGES;
 
 function getApiError(data: LeadsResponse, fallback: string) {
   if (data.errors?.length) {
@@ -179,8 +188,62 @@ export default function LeadsPage() {
   const [expectedClose, setExpectedClose] = useState("");
   const [companyId, setCompanyId] = useState("");
   const [contactId, setContactId] = useState("");
+  const [source, setSource] = useState("");
+  const [nextStep, setNextStep] = useState("");
+  const [nextStepDate, setNextStepDate] = useState("");
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [bulkRunning, setBulkRunning] = useState(false);
+  const [view, setView] = useState<LeadsView>("board");
+  const [savingLeadId, setSavingLeadId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const storedView = window.localStorage.getItem(LEADS_VIEW_STORAGE_KEY);
+    if (storedView === "board" || storedView === "table") {
+      const timeoutId = window.setTimeout(() => setView(storedView), 0);
+      return () => window.clearTimeout(timeoutId);
+    }
+  }, []);
+
+  function changeView(nextView: LeadsView) {
+    setView(nextView);
+    window.localStorage.setItem(LEADS_VIEW_STORAGE_KEY, nextView);
+  }
+
+  async function handleUpdateLead(leadId: string, patch: LeadPatch) {
+    if (!organizationId) {
+      return false;
+    }
+
+    const previousLeads = leads;
+    setSavingLeadId(leadId);
+    setError(null);
+    setLeads((currentLeads) => currentLeads.map((lead) => (lead.id === leadId ? { ...lead, ...patch } : lead)));
+
+    try {
+      const response = await fetch(`/api/leads/${leadId}`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          "x-organization-id": organizationId,
+        },
+        body: JSON.stringify(patch),
+      });
+      const data = (await response.json()) as LeadsResponse;
+
+      if (!response.ok || !data.lead) {
+        throw new Error(getApiError(data, "Failed to update lead"));
+      }
+
+      setLeads((currentLeads) => currentLeads.map((lead) => (lead.id === leadId ? data.lead as Lead : lead)));
+      return true;
+    } catch (updateError) {
+      setLeads(previousLeads);
+      setError(updateError instanceof Error ? updateError.message : "Failed to update lead");
+      return false;
+    } finally {
+      setSavingLeadId(null);
+    }
+  }
 
   const fetchLeads = useCallback(async () => {
     if (!organizationId) {
@@ -285,6 +348,19 @@ export default function LeadsPage() {
       payload.expectedClose = new Date(`${expectedClose}T00:00:00`).toISOString();
     }
 
+    if (source.trim()) {
+      payload.source = source.trim();
+    }
+
+    if (nextStep.trim()) {
+      payload.nextStep = nextStep.trim();
+    }
+
+    const nextStepDateValue = fromDateInputValue(nextStepDate);
+    if (nextStepDateValue) {
+      payload.nextStepDate = nextStepDateValue;
+    }
+
     try {
       const response = await fetch("/api/leads", {
         method: "POST",
@@ -308,6 +384,9 @@ export default function LeadsPage() {
       setExpectedClose("");
       setCompanyId("");
       setContactId("");
+      setSource("");
+      setNextStep("");
+      setNextStepDate("");
     } catch (createError) {
       setError(createError instanceof Error ? createError.message : "Failed to create lead");
     } finally {
@@ -727,7 +806,7 @@ export default function LeadsPage() {
         >
           {leadStages.map((leadStage) => (
             <option key={leadStage} value={leadStage}>
-              {leadStage}
+              {LEAD_STAGE_LABELS[leadStage]}
             </option>
           ))}
         </select>
@@ -747,13 +826,43 @@ export default function LeadsPage() {
           max="100"
           placeholder="Probability"
         />
-        <div className="flex gap-3 md:col-span-6">
+        <input
+          className="px-3 py-2 text-sm bg-white dark:bg-gray-950 border border-gray-200 dark:border-gray-800 rounded-lg text-gray-900 dark:text-white"
+          value={source}
+          onChange={(event) => setSource(event.target.value)}
+          list="lead-source-suggestions"
+          placeholder="Source"
+        />
+        <datalist id="lead-source-suggestions">
+          {LEAD_SOURCE_SUGGESTIONS.map((suggestion) => (
+            <option key={suggestion} value={suggestion} />
+          ))}
+        </datalist>
+        <input
+          className="md:col-span-2 px-3 py-2 text-sm bg-white dark:bg-gray-950 border border-gray-200 dark:border-gray-800 rounded-lg text-gray-900 dark:text-white"
+          value={nextStep}
+          onChange={(event) => setNextStep(event.target.value)}
+          placeholder="Next step, e.g. Book assessment"
+        />
+        <label className="md:col-span-2 flex items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
+          <span className="whitespace-nowrap">Next step date</span>
           <input
             className="min-w-0 flex-1 px-3 py-2 text-sm bg-white dark:bg-gray-950 border border-gray-200 dark:border-gray-800 rounded-lg text-gray-900 dark:text-white"
-            value={expectedClose}
-            onChange={(event) => setExpectedClose(event.target.value)}
+            value={nextStepDate}
+            onChange={(event) => setNextStepDate(event.target.value)}
             type="date"
           />
+        </label>
+        <div className="flex flex-wrap items-center gap-3 md:col-span-6">
+          <label className="flex min-w-0 flex-1 items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
+            <span className="whitespace-nowrap">Expected close</span>
+            <input
+              className="min-w-0 flex-1 px-3 py-2 text-sm bg-white dark:bg-gray-950 border border-gray-200 dark:border-gray-800 rounded-lg text-gray-900 dark:text-white"
+              value={expectedClose}
+              onChange={(event) => setExpectedClose(event.target.value)}
+              type="date"
+            />
+          </label>
           <button
             className="px-4 py-2 text-sm font-medium text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60 transition-colors"
             disabled={!organizationId || !title.trim() || submitting}
@@ -776,7 +885,45 @@ export default function LeadsPage() {
         </div>
       )}
 
-      {organizationId && leads.length > 0 && (
+      {organizationId && (
+        <div className="mb-4 flex items-center justify-between gap-3">
+          <div className="inline-flex rounded-lg border border-gray-200 bg-white p-1 dark:border-gray-800 dark:bg-gray-900" role="tablist" aria-label="Leads view">
+            {(["board", "table"] as const).map((option) => (
+              <button
+                key={option}
+                aria-selected={view === option}
+                className={classNames(
+                  "rounded-md px-3 py-1.5 text-sm font-medium transition-colors",
+                  view === option
+                    ? "bg-indigo-600 text-white"
+                    : "text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800",
+                )}
+                onClick={() => changeView(option)}
+                role="tab"
+                type="button"
+              >
+                {option === "board" ? "Board" : "Table"}
+              </button>
+            ))}
+          </div>
+          <span className="text-xs text-gray-500 dark:text-gray-400">
+            {leads.filter((lead) => getNextStepStatus(lead) === "overdue").length} overdue ·{" "}
+            {leads.filter((lead) => getNextStepStatus(lead) === "missing").length} open without a next step
+          </span>
+        </div>
+      )}
+
+      {organizationId && view === "board" && (
+        loading ? (
+          <div className="rounded-xl border border-gray-200 bg-white px-5 py-8 text-center text-sm text-gray-500 dark:border-gray-800 dark:bg-gray-900 dark:text-gray-400">
+            Loading leads...
+          </div>
+        ) : (
+          <LeadBoard leads={leads} savingId={savingLeadId} onUpdate={handleUpdateLead} />
+        )
+      )}
+
+      {organizationId && view === "table" && leads.length > 0 && (
         <div className="mb-3 flex flex-wrap items-center gap-3 rounded-xl border border-gray-200 bg-white px-4 py-3 dark:border-gray-800 dark:bg-gray-900">
           <button
             className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
@@ -800,6 +947,7 @@ export default function LeadsPage() {
         </div>
       )}
 
+      {(!organizationId || view === "table") && (
       <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
@@ -816,6 +964,7 @@ export default function LeadsPage() {
                 <th className="text-left px-5 py-3.5 font-semibold text-gray-900 dark:text-white">Deal</th>
                 <th className="text-left px-5 py-3.5 font-semibold text-gray-900 dark:text-white">Account</th>
                 <th className="text-left px-5 py-3.5 font-semibold text-gray-900 dark:text-white">Stage</th>
+                <th className="text-left px-5 py-3.5 font-semibold text-gray-900 dark:text-white">Next Step</th>
                 <th className="text-right px-5 py-3.5 font-semibold text-gray-900 dark:text-white">Value</th>
                 <th className="text-center px-5 py-3.5 font-semibold text-gray-900 dark:text-white">Probability</th>
                 <th className="text-left px-5 py-3.5 font-semibold text-gray-900 dark:text-white">Expected Close</th>
@@ -826,21 +975,21 @@ export default function LeadsPage() {
             <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
               {!organizationId && (
                 <tr>
-                  <td className="px-5 py-8 text-center text-gray-500 dark:text-gray-400" colSpan={9}>
+                  <td className="px-5 py-8 text-center text-gray-500 dark:text-gray-400" colSpan={10}>
                     Enter an organization ID to load leads.
                   </td>
                 </tr>
               )}
               {organizationId && loading && (
                 <tr>
-                  <td className="px-5 py-8 text-center text-gray-500 dark:text-gray-400" colSpan={9}>
+                  <td className="px-5 py-8 text-center text-gray-500 dark:text-gray-400" colSpan={10}>
                     Loading leads...
                   </td>
                 </tr>
               )}
               {organizationId && !loading && leads.length === 0 && (
                 <tr>
-                  <td className="px-5 py-8 text-center text-gray-500 dark:text-gray-400" colSpan={9}>
+                  <td className="px-5 py-8 text-center text-gray-500 dark:text-gray-400" colSpan={10}>
                     No leads yet.
                   </td>
                 </tr>
@@ -885,8 +1034,19 @@ export default function LeadsPage() {
                   </td>
                   <td className="px-5 py-4">
                     <span className={`text-xs font-medium px-2.5 py-1 rounded-full ${stageColors[lead.stage]}`}>
-                      {lead.stage}
+                      {LEAD_STAGE_LABELS[lead.stage]}
                     </span>
+                  </td>
+                  <td className="px-5 py-4 text-gray-600 dark:text-gray-400">
+                    <div className="max-w-56 text-gray-900 dark:text-white">{lead.nextStep ?? "—"}</div>
+                    {lead.nextStepDate && (
+                      <div className={classNames(
+                        "text-xs",
+                        getNextStepStatus(lead) === "overdue" ? "font-semibold text-red-600 dark:text-red-400" : "text-gray-500 dark:text-gray-400",
+                      )}>
+                        {formatNextStepDate(lead.nextStepDate)}
+                      </div>
+                    )}
                   </td>
                   <td className="px-5 py-4 text-right font-medium text-gray-900 dark:text-white">{formatLeadValue(lead.value)}</td>
                   <td className="px-5 py-4 text-center">
@@ -985,6 +1145,7 @@ export default function LeadsPage() {
           </table>
         </div>
       </div>
+      )}
     </div>
   );
 }

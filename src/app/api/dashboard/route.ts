@@ -3,26 +3,22 @@ import { Prisma } from "@prisma/client";
 
 import { prisma } from "@/lib/prisma";
 import { resolveWorkspace } from "@/lib/auth/workspace";
+import { LEAD_STAGE_BAR_COLORS, LEAD_STAGE_LABELS, LEAD_STAGES, OPEN_LEAD_STAGES } from "@/lib/leads/stages";
 
 export const dynamic = "force-dynamic";
 
-const stageColors: Record<string, string> = {
-  new: "bg-blue-500",
-  evaluating: "bg-indigo-500",
-  bidding: "bg-violet-500",
-  submitted: "bg-amber-500",
-  won: "bg-emerald-500",
-  lost: "bg-gray-500",
-};
+const stageColors: Record<string, string> = LEAD_STAGE_BAR_COLORS;
+const stageLabels: Record<string, string> = LEAD_STAGE_LABELS;
 
-const stageLabels: Record<string, string> = {
-  new: "New",
-  evaluating: "Evaluating",
-  bidding: "Bidding",
-  submitted: "Submitted",
-  won: "Won",
-  lost: "Lost",
-};
+// Overdue next steps are urgent, anything due in the next 3 days is high.
+function followUpPriority(date: Date) {
+  const msUntilDue = date.getTime() - Date.now();
+  if (msUntilDue < 0) {
+    return "urgent" as const;
+  }
+
+  return msUntilDue < 3 * 24 * 60 * 60 * 1000 ? ("high" as const) : ("medium" as const);
+}
 
 function jsonError(message: string, status: number) {
   return Response.json({ error: message }, { status });
@@ -102,7 +98,7 @@ export async function GET(request: NextRequest) {
       outreachCount,
       overdueTaskCount,
       scheduledOutreachCount,
-      biddingLeadCount,
+      lateStageLeadCount,
       staleLeadCount,
       leadValue,
       pipelineGroups,
@@ -112,6 +108,7 @@ export async function GET(request: NextRequest) {
       recentJobs,
       recentOutreach,
       followUpTasks,
+      followUpLeads,
       upcomingTasks,
       mailboxThreadCount,
       needsReplyThreadCount,
@@ -141,12 +138,12 @@ export async function GET(request: NextRequest) {
           status: "scheduled",
         },
       }),
-      prisma.lead.count({ where: { organizationId, deletedAt: null, stage: { in: ["bidding", "submitted"] } } }),
+      prisma.lead.count({ where: { organizationId, deletedAt: null, stage: { in: ["assessment_done", "proposal_sent"] } } }),
       prisma.lead.count({
         where: {
           organizationId,
           deletedAt: null,
-          stage: { in: ["new", "evaluating", "bidding", "submitted"] },
+          stage: { in: [...OPEN_LEAD_STAGES] },
           updatedAt: { lt: new Date(Date.now() - 14 * 24 * 60 * 60 * 1000) },
         },
       }),
@@ -200,6 +197,17 @@ export async function GET(request: NextRequest) {
         orderBy: { dueDate: "asc" },
         take: 4,
         select: { id: true, title: true, dueDate: true, priority: true },
+      }),
+      prisma.lead.findMany({
+        where: {
+          organizationId,
+          deletedAt: null,
+          nextStepDate: { not: null },
+          stage: { in: [...OPEN_LEAD_STAGES] },
+        },
+        orderBy: { nextStepDate: "asc" },
+        take: 6,
+        select: { id: true, title: true, nextStep: true, nextStepDate: true, company: { select: { name: true } } },
       }),
       prisma.task.findMany({
         where: { organizationId, deletedAt: null },
@@ -298,7 +306,9 @@ export async function GET(request: NextRequest) {
         avatar: activity.avatar,
       }));
 
-    const pipelineStages = pipelineGroups.map((group) => ({
+    const pipelineStages = [...pipelineGroups]
+      .sort((left, right) => LEAD_STAGES.indexOf(left.stage) - LEAD_STAGES.indexOf(right.stage))
+      .map((group) => ({
       id: group.stage,
       name: stageLabels[group.stage] ?? group.stage,
       value: decimalToNumber(group._sum.value),
@@ -367,12 +377,12 @@ export async function GET(request: NextRequest) {
           severity: scheduledOutreachCount > 0 ? "neutral" : "warning",
         },
         {
-          id: "active-bids",
-          label: "Bids In Flight",
-          value: biddingLeadCount,
-          description: biddingLeadCount > 0 ? "Leads in bidding/submitted stages" : "No active bids",
+          id: "late-stage-leads",
+          label: "Assessments & Proposals",
+          value: lateStageLeadCount,
+          description: lateStageLeadCount > 0 ? "Leads with an assessment done or proposal out" : "No proposals in flight",
           href: "/leads",
-          severity: biddingLeadCount > 0 ? "neutral" : "warning",
+          severity: lateStageLeadCount > 0 ? "neutral" : "warning",
         },
         {
           id: "stale-leads",
@@ -384,13 +394,33 @@ export async function GET(request: NextRequest) {
         },
       ],
       recentActivity,
-      followUps: followUpTasks.map((task) => ({
-        id: task.id,
-        contact: task.title,
-        company: "Task",
-        dueDate: formatDueDate(task.dueDate),
-        priority: task.priority,
-      })),
+      followUps: [
+        ...followUpLeads.map((lead) => ({
+          id: `lead-${lead.id}`,
+          contact: lead.nextStep ? `${lead.title}: ${lead.nextStep}` : lead.title,
+          company: lead.company?.name ?? "Lead",
+          sortDate: lead.nextStepDate as Date,
+          dueDate: formatDueDate(lead.nextStepDate),
+          priority: followUpPriority(lead.nextStepDate as Date),
+        })),
+        ...followUpTasks.map((task) => ({
+          id: task.id,
+          contact: task.title,
+          company: "Task",
+          sortDate: task.dueDate as Date,
+          dueDate: formatDueDate(task.dueDate),
+          priority: task.priority,
+        })),
+      ]
+        .sort((left, right) => left.sortDate.getTime() - right.sortDate.getTime())
+        .slice(0, 6)
+        .map((followUp) => ({
+          id: followUp.id,
+          contact: followUp.contact,
+          company: followUp.company,
+          dueDate: followUp.dueDate,
+          priority: followUp.priority,
+        })),
       pipelineStages,
       upcomingTasks: upcomingTasks.map((task) => ({
         id: task.id,

@@ -12,6 +12,7 @@
     "db:validate": "prisma validate",
     "db:migrate": "prisma migrate deploy",
     "db:seed": "node prisma/seed.mjs",
+    "db:seed:pipeline": "node scripts/seed-pipeline.mjs",
     "db:studio": "prisma studio",
     "db:dev:up": "docker compose up -d postgres",
     "db:dev:down": "docker compose down",

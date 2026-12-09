@@ -4,11 +4,12 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import PageHeader from "@/components/layout/PageHeader";
 import WorkspaceSelector from "@/components/workspace/WorkspaceSelector";
 import { useOrganization } from "@/context/OrganizationContext";
+import { LEAD_STAGE_LABELS, LeadStage } from "@/lib/leads/stages";
 
 type Lead = {
   id: string;
   title: string;
-  stage: "new" | "evaluating" | "bidding" | "submitted" | "won" | "lost";
+  stage: LeadStage;
   value: string | number | null;
   probability: number | null;
 };
@@ -237,13 +238,13 @@ export default function AutomationPage() {
       }));
 
     const leadItems = leads
-      .filter((lead) => lead.stage === "evaluating" || lead.stage === "bidding" || lead.stage === "submitted")
+      .filter((lead) => lead.stage === "assessment_booked" || lead.stage === "assessment_done" || lead.stage === "proposal_sent")
       .map((lead) => ({
         id: lead.id,
         type: "lead" as const,
         title: lead.title,
-        status: lead.stage,
-        priority: lead.stage === "submitted" ? "urgent" as const : "high" as const,
+        status: LEAD_STAGE_LABELS[lead.stage],
+        priority: lead.stage === "proposal_sent" ? "urgent" as const : "high" as const,
         detail: `${lead.probability ?? 0}% probability`,
       }));
 
@@ -256,7 +257,7 @@ export default function AutomationPage() {
       draftOutreach: outreach.filter((item) => item.status === "draft").length,
       draftReviews: emailDrafts.filter((draft) => draft.status === "needs_review").length,
       activeTasks: tasks.filter((task) => task.status === "todo" || task.status === "in_progress").length,
-      hotLeads: leads.filter((lead) => lead.stage === "bidding" || lead.stage === "submitted").length,
+      hotLeads: leads.filter((lead) => lead.stage === "assessment_done" || lead.stage === "proposal_sent").length,
     };
   }, [agentJobs, queueItems.length, outreach, emailDrafts, tasks, leads]);
 

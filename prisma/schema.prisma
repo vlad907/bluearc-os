@@ -56,9 +56,10 @@ enum ContactStatus {
 
 enum LeadStage {
   new
-  evaluating
-  bidding
-  submitted
+  contacted
+  assessment_booked
+  assessment_done
+  proposal_sent
   won
   lost
 }
@@ -415,6 +416,8 @@ model Lead {
   source         String?
   assignedToId   String?
   expectedClose  DateTime?
+  nextStep       String?
+  nextStepDate   DateTime?
   metadata       Json?
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())
@@ -436,6 +439,7 @@ model Lead {
   @@index([contactId])
   @@index([companyId])
   @@index([stage])
+  @@index([nextStepDate])
   @@map("leads")
 }
 
