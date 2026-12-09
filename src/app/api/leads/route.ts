@@ -3,10 +3,11 @@ import { NextRequest } from "next/server";
 
 import { prisma } from "@/lib/prisma";
 import { resolveWorkspace } from "@/lib/auth/workspace";
+import { LEAD_STAGES } from "@/lib/leads/stages";
 
 export const dynamic = "force-dynamic";
 
-const leadStages = ["new", "evaluating", "bidding", "submitted", "won", "lost"] as const;
+const leadStages = LEAD_STAGES;
 
 const writableLeadFields = [
   "contactId",
@@ -18,6 +19,8 @@ const writableLeadFields = [
   "source",
   "assignedToId",
   "expectedClose",
+  "nextStep",
+  "nextStepDate",
   "metadata",
 ] as const;
 
@@ -33,6 +36,8 @@ type CreateLeadBody = {
   source?: unknown;
   assignedToId?: unknown;
   expectedClose?: unknown;
+  nextStep?: unknown;
+  nextStepDate?: unknown;
   metadata?: unknown;
 };
 
@@ -132,7 +137,17 @@ function buildLeadData(body: CreateLeadBody) {
       }
     }
 
-    if (field === "expectedClose") {
+    if (field === "nextStep") {
+      if (value !== null && typeof value !== "string") {
+        errors.push("nextStep must be a string or null");
+        continue;
+      }
+
+      data.nextStep = typeof value === "string" && value.trim() ? value.trim() : null;
+      continue;
+    }
+
+    if (field === "expectedClose" || field === "nextStepDate") {
       const date = parseOptionalDate(value, field, errors);
       if (date !== undefined) {
         data[field] = date;

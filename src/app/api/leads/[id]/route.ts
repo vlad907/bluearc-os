@@ -3,10 +3,11 @@ import { NextRequest } from "next/server";
 
 import { prisma } from "@/lib/prisma";
 import { resolveWorkspace } from "@/lib/auth/workspace";
+import { LEAD_STAGES } from "@/lib/leads/stages";
 
 export const dynamic = "force-dynamic";
 
-const leadStages = ["new", "evaluating", "bidding", "submitted", "won", "lost"] as const;
+const leadStages = LEAD_STAGES;
 
 const writableLeadFields = [
   "title",
@@ -19,6 +20,8 @@ const writableLeadFields = [
   "source",
   "assignedToId",
   "expectedClose",
+  "nextStep",
+  "nextStepDate",
   "metadata",
 ] as const;
 
@@ -38,6 +41,8 @@ type UpdateLeadBody = {
   source?: unknown;
   assignedToId?: unknown;
   expectedClose?: unknown;
+  nextStep?: unknown;
+  nextStepDate?: unknown;
   metadata?: unknown;
 };
 
@@ -147,7 +152,17 @@ function buildLeadData(body: UpdateLeadBody) {
       }
     }
 
-    if (field === "expectedClose") {
+    if (field === "nextStep") {
+      if (value !== null && typeof value !== "string") {
+        errors.push("nextStep must be a string or null");
+        continue;
+      }
+
+      data.nextStep = typeof value === "string" && value.trim() ? value.trim() : null;
+      continue;
+    }
+
+    if (field === "expectedClose" || field === "nextStepDate") {
       const date = parseOptionalDate(value, field, errors);
       if (date !== undefined) {
         data[field] = date;
@@ -254,7 +269,13 @@ export async function PATCH(request: NextRequest, context: RouteParams) {
       return jsonError("Lead not found", 404);
     }
 
-    const lead = await prisma.lead.findUnique({ where: { id } });
+    const lead = await prisma.lead.findUnique({
+      where: { id },
+      include: {
+        company: { select: { id: true, name: true, website: true, domain: true } },
+        contact: { select: { id: true, firstName: true, lastName: true, email: true } },
+      },
+    });
 
     return Response.json({ lead });
   } catch (error) {

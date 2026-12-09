@@ -109,14 +109,14 @@ export async function POST(request: NextRequest, context: RouteParams) {
       const lead = candidate.leadId
         ? await tx.lead.update({
           where: { id: candidate.leadId },
-          data: { companyId: company.id, stage: "evaluating" },
+          data: { companyId: company.id, stage: "new" },
         })
         : await tx.lead.create({
           data: {
             organizationId,
             companyId: company.id,
             title: `${candidate.name} partnership lead`,
-            stage: "evaluating",
+            stage: "new",
             probability: candidate.fitScore ? Math.round(candidate.fitScore * 100) : 35,
             source: "partner_candidate",
             metadata: {

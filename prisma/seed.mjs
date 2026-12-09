@@ -130,7 +130,7 @@ async function main() {
   const lead = await upsertByTitle("lead", organization.id, "Managed Wi-Fi refresh", {
     companyId: customer.id,
     contactId: contact.id,
-    stage: "evaluating",
+    stage: "assessment_booked",
     value: "45000",
     currency: "USD",
     probability: 60,

@@ -176,7 +176,6 @@ export async function runLeadAgent1Research(params: {
   const updatedLead = await prisma.lead.update({
     where: { id: lead.id },
     data: {
-      stage: lead.stage === "new" ? "evaluating" : lead.stage,
       metadata: {
         ...metadata,
         latestAgent1RunId: researchRun.id,
